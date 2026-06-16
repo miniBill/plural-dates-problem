@@ -2,6 +2,7 @@ module Main exposing (main)
 
 import Browser
 import Html exposing (Html)
+import Html.Attributes
 import Html.Events
 import List.Extra
 import Random exposing (Seed)
@@ -11,6 +12,8 @@ import Set
 
 type alias Model =
     { best : Solution
+    , firstSize : Int
+    , secondSize : Int
     , current : List Solution
     , seed : Seed
     }
@@ -22,16 +25,8 @@ type alias Solution =
 
 type Msg
     = Step Int
-
-
-firstSize : Int
-firstSize =
-    4
-
-
-secondSize : Int
-secondSize =
-    2
+    | First Int
+    | Second Int
 
 
 populationSize : Int
@@ -54,12 +49,12 @@ crossoverRate =
     0.3
 
 
-score : Solution -> Int
-score solution =
+score : { model | firstSize : Int, secondSize : Int } -> Solution -> Int
+score model solution =
     let
         missingPenalties : Int
         missingPenalties =
-            firstSize * secondSize - Set.size (Set.fromList solution)
+            model.firstSize * model.secondSize - Set.size (Set.fromList solution)
 
         equalPenalties : Int
         equalPenalties =
@@ -83,7 +78,7 @@ score solution =
 
         firstDistance : Int
         firstDistance =
-            List.range 1 firstSize
+            List.range 1 model.firstSize
                 |> List.map
                     (\first ->
                         solution
@@ -97,7 +92,7 @@ score solution =
 
         secondDistance : Int
         secondDistance =
-            List.range 1 secondSize
+            List.range 1 model.secondSize
                 |> List.map
                     (\second ->
                         solution
@@ -135,16 +130,18 @@ foldlWithPrevious f v l =
 main : Program () Model Msg
 main =
     Browser.sandbox
-        { init = init
+        { init = init 4 2
         , view = view
         , update = update
         }
 
 
-init : Model
-init =
+init : Int -> Int -> Model
+init firstSize secondSize =
     { best = []
     , current = []
+    , firstSize = firstSize
+    , secondSize = secondSize
     , seed = Random.initialSeed 0
     }
         |> update (Step 1)
@@ -153,10 +150,34 @@ init =
 view : Model -> Html Msg
 view model =
     Html.div []
-        [ Html.div [] [ viewSolution model.best ]
-        , model.current
-            |> List.map (\sol -> Html.li [] [ viewSolution sol ])
-            |> Html.ul []
+        [ Html.label []
+            [ Html.text "First size "
+            , Html.input
+                [ Html.Attributes.value (String.fromInt model.firstSize)
+                , Html.Events.onInput
+                    (\v ->
+                        String.toInt v
+                            |> Maybe.withDefault model.firstSize
+                            |> First
+                    )
+                ]
+                []
+            ]
+        , Html.text " "
+        , Html.label []
+            [ Html.text "Second size "
+            , Html.input
+                [ Html.Attributes.value (String.fromInt model.secondSize)
+                , Html.Events.onInput
+                    (\v ->
+                        String.toInt v
+                            |> Maybe.withDefault model.secondSize
+                            |> Second
+                    )
+                ]
+                []
+            ]
+        , Html.text " "
         , Html.button
             [ Html.Events.onClick (Step 1) ]
             [ Html.text "Step"
@@ -166,16 +187,20 @@ view model =
             [ Html.Events.onClick (Step 100) ]
             [ Html.text "Step 100"
             ]
+        , Html.div [] [ viewSolution model model.best ]
+        , model.current
+            |> List.map (\sol -> Html.li [] [ viewSolution model sol ])
+            |> Html.ul []
         ]
 
 
-viewSolution : Solution -> Html Msg
-viewSolution solution =
+viewSolution : { model | firstSize : Int, secondSize : Int } -> Solution -> Html Msg
+viewSolution model solution =
     solution
         |> List.map viewTuple
-        |> List.Extra.greedyGroupsOf firstSize
+        |> List.Extra.greedyGroupsOf model.firstSize
         |> List.map (\line -> Html.text (String.join " " line))
-        |> (\l -> l ++ [ Html.text ("Score  " ++ String.fromInt (score solution)) ])
+        |> (\l -> l ++ [ Html.text ("Score  " ++ String.fromInt (score model solution)) ])
         |> List.intersperse (Html.br [] [])
         |> Html.p []
 
@@ -190,6 +215,12 @@ update msg model =
     case msg of
         Step n ->
             repeat n step model
+
+        First first ->
+            init first model.secondSize
+
+        Second second ->
+            init model.firstSize second
 
 
 repeat : number -> (a -> a) -> a -> a
@@ -214,28 +245,28 @@ step model =
 mutate : Model -> Model
 mutate model =
     model.current
-        |> List.map mutateSolution
+        |> List.map (mutateSolution model)
         |> Random.Extra.combine
         |> updatePopulationFromGenerator model
 
 
-mutateSolution : Solution -> Random.Generator Solution
-mutateSolution sol =
+mutateSolution : { model | firstSize : Int, secondSize : Int } -> Solution -> Random.Generator Solution
+mutateSolution model sol =
     withProbability mutationRate sol <|
-        \_ -> sol |> List.map mutateTuple |> Random.Extra.combine
+        \_ -> sol |> List.map (mutateTuple model) |> Random.Extra.combine
 
 
-mutateTuple : ( Int, Int ) -> Random.Generator ( Int, Int )
-mutateTuple p =
+mutateTuple : { model | firstSize : Int, secondSize : Int } -> ( Int, Int ) -> Random.Generator ( Int, Int )
+mutateTuple model p =
     withProbability mutationRate p <|
-        \_ -> randomTuple
+        \_ -> randomTuple model
 
 
-randomTuple : Random.Generator ( Int, Int )
-randomTuple =
+randomTuple : { model | firstSize : Int, secondSize : Int } -> Random.Generator ( Int, Int )
+randomTuple model =
     Random.map2 Tuple.pair
-        (Random.int 1 firstSize)
-        (Random.int 1 secondSize)
+        (Random.int 1 model.firstSize)
+        (Random.int 1 model.secondSize)
 
 
 withProbability : Float -> a -> (() -> Random.Generator a) -> Random.Generator a
@@ -294,20 +325,20 @@ select old model =
         | current =
             model.current
                 |> (++) old
-                |> List.sortBy (\sol -> -(score sol))
+                |> List.sortBy (\sol -> -(score model sol))
                 |> List.take (ceiling (survivalRate * toFloat populationSize))
     }
 
 
 fillToPopulation : Model -> Model
 fillToPopulation model =
-    Random.list (populationSize - List.length model.current) randomSolution
+    Random.list (populationSize - List.length model.current) (randomSolution model)
         |> updatePopulationFromGenerator model
 
 
-randomSolution : Random.Generator (List ( Int, Int ))
-randomSolution =
-    Random.list (firstSize * secondSize) randomTuple
+randomSolution : { model | firstSize : Int, secondSize : Int } -> Random.Generator (List ( Int, Int ))
+randomSolution model =
+    Random.list (model.firstSize * model.secondSize) (randomTuple model)
 
 
 updateBest : Model -> Model
